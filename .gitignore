@@ -11,6 +11,9 @@ __pycache__/
 .venv/
 venv/
 
+# Audio datasets
+ai-model/dataset/**/*.wav
+
 # Local environment and secrets
 .env
 .env.*
