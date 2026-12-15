@@ -10,4 +10,4 @@ Autonomous, edge-AI enhanced flash-flood early warning system powered by micro-r
 - `hardware-cad/` — mechanical/electrical design files, schematics, and bill of materials.
 - `docs/` — project documentation, wiring guides, and pin safety rules.
 
-Firmware development is standardized on the Arduino IDE. Open a sketch from its matching folder under `firmware/` (for example, `firmware/ultrasonic_driver/ultrasonic_driver.ino`). The ultrasonic driver currently defaults to simulated readings; implement the JSN-SR04T hardware reader and confirm the board's pin assignments before disabling simulation.
+Firmware development is standardized on the Arduino IDE. Open a sketch from its matching folder under `firmware/` (for example, `firmware/ultrasonic_driver/ultrasonic_driver.ino`). The ultrasonic driver reads a real JSN-SR04T (TRIG GPIO5, ECHO GPIO6); confirm the board's pin assignments before wiring, and see `firmware/ultrasonic_driver/README.md`.
