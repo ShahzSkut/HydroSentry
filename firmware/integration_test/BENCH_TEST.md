@@ -1,25 +1,26 @@
 # First integration bench test
 
-Two sketches, in this order:
+Run the raw mic diagnostic first, then the model-only sketch. Rewire the mic
+for the integration sketch as noted below before running the combined test:
 
-1. `firmware/model_mic_test/model_mic_test.ino`: mic + AI model only.
-2. `firmware/integration_test/integration_test.ino`: ultrasonic + mic + AI + siren.
-
-The `HydroSentry_inferencing` library (the Edge Impulse model) must be installed
-in Arduino IDE first: **Sketch → Include Library → Add .ZIP Library** and pick
-`ai-model/model_output/ei-hydrosentry-arduino-1.0.2-impulse-#2.zip`.
+1. `firmware/i2s_audio_capture/i2s_audio_capture/i2s_audio_capture.ino`: raw mic signal check, no AI library required.
+2. `firmware/model_mic_test/model_mic_test.ino`: mic + AI model only.
+3. `firmware/integration_test/integration_test.ino`: ultrasonic + mic + AI + siren.
 
 Arduino IDE settings: board **ESP32S3 Dev Module**, Serial Monitor **115200**.
-The first upload is slow (several minutes) because the AI library is large.
 
 ## Wiring
 
 | Part | ESP32-S3 pin | Notes |
 |---|---|---|
-| INMP441 SCK | GPIO42 | |
-| INMP441 WS | GPIO40 | |
-| INMP441 SD | GPIO41 | |
-| INMP441 L/R | GND | picks the left channel |
+| INMP441 SCK (raw/model-only tests) | GPIO6 | |
+| INMP441 WS (raw/model-only tests) | GPIO5 | |
+| INMP441 SD (raw/model-only tests) | GPIO1 | |
+| INMP441 L/R (raw/model-only tests) | GPIO4 | Firmware drives LOW to select left channel |
+| INMP441 SCK (integration test) | GPIO42 | |
+| INMP441 WS (integration test) | GPIO40 | |
+| INMP441 SD (integration test) | GPIO41 | |
+| INMP441 L/R (integration test) | GND | selects left channel |
 | INMP441 VDD / GND | 3.3 V / GND | **not 5 V** |
 | JSN-SR04T TRIG | GPIO5 | |
 | JSN-SR04T ECHO | GPIO6 | through a divider/level shifter if ECHO is 5 V |
@@ -28,7 +29,18 @@ The first upload is slow (several minutes) because the AI library is large.
 
 Connect all grounds together (ESP32, sensor, MOSFET, 12 V supply).
 
-## Step 1: model + mic test
+## Step 1: raw mic test
+
+Upload `i2s_audio_capture`. At 115200 baud, `peak` and `rms` should rise when
+you clap or speak near the mic and fall when the room is quiet. If the values
+stay at zero or do not react, check the mic's 3.3 V/GND and SD/WS/SCK wires.
+
+## Step 2: model + mic test
+
+The `HydroSentry_inferencing` library (the Edge Impulse model) must be installed
+in Arduino IDE: **Sketch → Include Library → Add .ZIP Library** and pick
+`ai-model/model_output/ei-hydrosentry-arduino-1.0.2-impulse-#2.zip`. The first
+AI upload is slow (several minutes) because the library is large.
 
 Upload `model_mic_test`. About once a second you should see:
 
@@ -49,7 +61,10 @@ If `peak` stays near 0, check the mic wiring. If `peak` is always near 32767
 (too loud) or very small, change `AUDIO_SHIFT` in `audio_ai.cpp`: a bigger
 number is quieter, a smaller one is louder.
 
-## Step 2: full integration test
+## Step 3: full integration test
+
+Before uploading, move the mic wires to the integration-test pins in the
+wiring table. The integration sketch keeps GPIO5/6 for the ultrasonic sensor.
 
 Upload `integration_test`. Every 2 seconds you should see:
 

@@ -26,17 +26,22 @@ classifier and signal-processing code are compiled into the firmware and run
 on the ESP32-S3; network access is not needed while it is classifying. Model
 training/export happens separately on a computer.
 
-1. Open `firmware/model_mic_test/model_mic_test.ino` and upload it first. Check
-   that the Serial Monitor prints the three scores
-   (`abnormal_water`, `ambient_noise`, `normal_river`) and that mic peak values
-   respond to sound.
-2. Then open `firmware/integration_test/integration_test.ino` and upload it
+1. For a raw mic check without the AI library, open
+   `firmware/i2s_audio_capture/i2s_audio_capture/i2s_audio_capture.ino`.
+   At 115200 baud, `peak` and `rms` should increase when you clap or speak
+   near the mic. This diagnostic uses SD GPIO1, L/R GPIO4 (driven LOW), WS
+   GPIO5, and SCK GPIO6. Use
+   `firmware/ultrasonic_driver/ultrasonic_driver.ino` as the separate sensor
+   diagnostic.
+2. Open `firmware/model_mic_test/model_mic_test.ino` and upload it. Check that
+   the Serial Monitor prints the three scores (`abnormal_water`,
+   `ambient_noise`, `normal_river`) and that mic peak values respond to sound.
+   It uses the same mic wiring as the raw diagnostic.
+3. Then open `firmware/integration_test/integration_test.ino` and upload it
    to test mic inference with the ultrasonic sensor and siren safety logic.
-   The detailed bench sequence is in
-   `firmware/integration_test/BENCH_TEST.md`.
-3. Use `firmware/ultrasonic_driver/ultrasonic_driver.ino` and
-   `firmware/i2s_audio_capture/i2s_audio_capture/i2s_audio_capture.ino` only
-   as separate sensor/audio diagnostics.
+   Its audio wiring is GPIO41 (SD), GPIO40 (WS), GPIO42 (SCK), with L/R tied
+   to GND; this differs from the standalone mic test. The detailed bench
+   sequence is in `firmware/integration_test/BENCH_TEST.md`.
 
 The bundled model expects 16 kHz audio in one-second windows and has those
 three labels. The training/test dataset folders currently contain placeholders;
@@ -47,10 +52,13 @@ terms.
 
 ### Integration wiring and safety
 
-Current code uses INMP441 BCLK GPIO42, WS GPIO40, and data GPIO41; JSN-SR04T
-TRIG GPIO5 and ECHO GPIO6; siren MOSFET control GPIO14; and status LED GPIO16.
-These assignments are provisional until checked against the actual board and
-final wiring. **GPIO14 is also assigned to LoRa reset** in the shared pin map,
+The standalone mic tests use INMP441 SD GPIO1, L/R GPIO4 (driven LOW), WS
+GPIO5, and SCK/BCLK GPIO6. The integration sketch uses SD GPIO41, WS GPIO40,
+and SCK/BCLK GPIO42 so its I2S pins do not overlap the ultrasonic sensor's
+TRIG GPIO5 and ECHO GPIO6. The integration sketch also uses siren MOSFET
+control GPIO14 and status LED GPIO16. These assignments are provisional until
+checked against the actual board and final wiring. **GPIO14 is also assigned
+to LoRa reset** in the shared pin map,
 so resolve that conflict before combining the alarm with LoRa. ESP32-S3 pins
 are not 5 V tolerant: put a divider or level shifter on a 5 V ECHO signal.
 Drive the siren through its MOSFET, use a 10 kOhm gate pull-down, and keep the
