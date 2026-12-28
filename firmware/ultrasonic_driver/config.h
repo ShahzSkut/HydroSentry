@@ -38,7 +38,7 @@ constexpr float SENSOR_HEIGHT_CM = 300.0f;
 constexpr float AIR_TEMP_C = 27.0f;
 // JSN-SR04T blind zone and practical maximum range.
 constexpr float MIN_VALID_DISTANCE_CM = 25.0f;
-constexpr float MAX_VALID_DISTANCE_CM = 450.0f;
+constexpr float MAX_VALID_DISTANCE_CM = 400.0f;
 // A reading needs at least this many good pings out of PINGS_PER_READING.
 constexpr uint8_t MIN_GOOD_PINGS = 3;
 // Moving average over this many readings, after the median. Smooths ripples

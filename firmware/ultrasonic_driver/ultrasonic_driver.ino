@@ -31,6 +31,10 @@ static JsnSr04tConfig sensorConfig() {
 static JsnSr04t sensor(PIN_US_TRIG, PIN_US_ECHO, sensorConfig());
 static MovingAverage smoothing(MOVING_AVERAGE_READINGS);
 static uint32_t lastReadMs = 0;
+static uint32_t lastLedToggleMs = 0;
+static uint8_t consecutiveBadReadings = 0;
+static bool sensorFault = false;
+static bool ledOn = false;
 
 static void checkSerialForTemperature() {
   if (!Serial.available()) return;
@@ -60,10 +64,19 @@ static void takeReading(uint32_t nowMs) {
   float median = medianOfValid(pings, PINGS_PER_READING, MIN_GOOD_PINGS);
   float averaged;
   if (isnan(median)) {
-    smoothing.reset();
-    averaged = NAN;
+    if (consecutiveBadReadings < FAULT_AFTER_BAD_READINGS) ++consecutiveBadReadings;
+    averaged = smoothing.value();
   } else {
+    consecutiveBadReadings = 0;
     averaged = smoothing.add(median);
+  }
+
+  if (consecutiveBadReadings >= FAULT_AFTER_BAD_READINGS && !sensorFault) {
+    sensorFault = true;
+    Serial.println("SENSOR_FAULT");
+  } else if (consecutiveBadReadings == 0 && sensorFault) {
+    sensorFault = false;
+    Serial.println("SENSOR_RECOVERED");
   }
 
   Serial.printf("%lu,%u,%.1f,%.1f,%.1f,%.1f\n", (unsigned long)nowMs, (unsigned)good, median, averaged,
@@ -87,12 +100,22 @@ void setup() {
   Serial.println("# type an air temperature in C + Enter to change it");
 
   sensor.begin();
+  pinMode(PIN_STATUS_LED, OUTPUT);
+  digitalWrite(PIN_STATUS_LED, LOW);
   Serial.println("t_ms,good_pings,median_cm,average_cm,level_cm,air_temp_c");
 }
 
 void loop() {
   checkSerialForTemperature();
   uint32_t now = millis();
+  if (sensorFault && now - lastLedToggleMs >= 250) {
+    lastLedToggleMs = now;
+    ledOn = !ledOn;
+    digitalWrite(PIN_STATUS_LED, ledOn ? HIGH : LOW);
+  } else if (!sensorFault && ledOn) {
+    ledOn = false;
+    digitalWrite(PIN_STATUS_LED, LOW);
+  }
   if (now - lastReadMs >= READ_INTERVAL_MS) {
     lastReadMs = now;
     takeReading(now);
