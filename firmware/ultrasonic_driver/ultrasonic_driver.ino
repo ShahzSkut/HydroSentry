@@ -1,73 +1,124 @@
-#define SIMULATE_SENSOR 1
+// HydroSentry - JSN-SR04T ULTRASONIC DRIVER (bench test)
+//
+// Just the ultrasonic sensor on an ESP32-S3. No LoRa, no alarm logic.
+// Open in the Arduino IDE, upload, then open the Serial Monitor at 115200.
+//
+// Every reading prints one CSV line:
+//   each ping (echo time, distance, status) -> median -> moving average
+// Hold the sensor over a bucket of water and compare with a tape measure.
+//
+// Type a number + Enter in the serial monitor to set the air temperature (C),
+// e.g. "31.5". It changes the speed of sound used for the conversion.
 
-#include "jsnsr04t_filter.h"
+#include <Arduino.h>
+#include "level_math.h"
+#include "moving_average.h"
 
-static constexpr float H_REFERENCE_METERS = 1.50f;
-static constexpr float SIMULATED_BASE_DISTANCE_METERS = 1.20f;
-static constexpr float SIMULATED_RISE_METERS = 0.25f;
-static constexpr uint32_t SAMPLE_INTERVAL_MS = 1000;
-static constexpr uint32_t SIMULATED_RISE_START_MS = 15000;
+#include "config.h"
+#include "pins_upstream.h"
+#include "jsn_sr04t.h"
 
-static Jsnsr04tFilter distanceFilter;
-static uint32_t lastSampleMs = 0;
-static bool hasPreviousWaterHeight = false;
-static float previousWaterHeightMeters = 0.0f;
-static uint32_t previousSampleMs = 0;
+static JsnSr04tConfig sensorConfig() {
+  JsnSr04tConfig c;
+  c.airTempC = AIR_TEMP_C;
+  c.echoTimeoutUs = ECHO_TIMEOUT_US;
+  c.minDistanceCm = MIN_VALID_DISTANCE_CM;
+  c.maxDistanceCm = MAX_VALID_DISTANCE_CM;
+  c.minPingGapMs = PING_GAP_MS;
+  return c;
+}
 
-static float readDistanceMeters(uint32_t elapsedMs) {
-#if SIMULATE_SENSOR
-  const float riseMeters =
-      elapsedMs >= SIMULATED_RISE_START_MS ? SIMULATED_RISE_METERS : 0.0f;
-  const float noiseMeters = static_cast<float>(random(-15, 16)) / 1000.0f;
-  return SIMULATED_BASE_DISTANCE_METERS - riseMeters + noiseMeters;
-#else
-#error "Implement the JSN-SR04T hardware reader before disabling simulation."
-#endif
+static JsnSr04t sensor(PIN_US_TRIG, PIN_US_ECHO, sensorConfig());
+static MovingAverage smoothing(MOVING_AVERAGE_READINGS);
+static uint32_t lastReadMs = 0;
+static uint32_t lastLedToggleMs = 0;
+static uint8_t consecutiveBadReadings = 0;
+static bool sensorFault = false;
+static bool ledOn = false;
+
+static void checkSerialForTemperature() {
+  if (!Serial.available()) return;
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  if (line.length() == 0) return;
+  float t = line.toFloat();
+  if (t < -10.0f || t > 60.0f) {
+    Serial.printf("# ignored '%s' - give the air temperature in C, e.g. 27.5\n", line.c_str());
+    return;
+  }
+  sensor.setAirTemperature(t);
+  Serial.printf("# air temperature %.1f C -> speed of sound %.5f cm/us\n", t, soundSpeedCmPerUs(t));
+}
+
+static void takeReading(uint32_t nowMs) {
+  float pings[16];
+  uint8_t good = 0;
+  for (uint8_t i = 0; i < PINGS_PER_READING; i++) {
+    PingResult p = sensor.ping();
+    pings[i] = p.distanceCm;
+    if (p.status == PingStatus::Ok) good++;
+    Serial.printf("# ping %u: echo %lu us, %.1f cm, %s\n", (unsigned)i, (unsigned long)p.echoUs,
+                  p.distanceCm, pingStatusName(p.status));
+  }
+
+  float median = medianOfValid(pings, PINGS_PER_READING, MIN_GOOD_PINGS);
+  float averaged;
+  if (isnan(median)) {
+    if (consecutiveBadReadings < FAULT_AFTER_BAD_READINGS) ++consecutiveBadReadings;
+    averaged = smoothing.value();
+  } else {
+    consecutiveBadReadings = 0;
+    averaged = smoothing.add(median);
+  }
+
+  if (consecutiveBadReadings >= FAULT_AFTER_BAD_READINGS && !sensorFault) {
+    sensorFault = true;
+    Serial.println("SENSOR_FAULT");
+  } else if (consecutiveBadReadings == 0 && sensorFault) {
+    sensorFault = false;
+    Serial.println("SENSOR_RECOVERED");
+  }
+
+  Serial.printf("%lu,%u,%.1f,%.1f,%.1f,%.1f\n", (unsigned long)nowMs, (unsigned)good, median, averaged,
+                isnan(averaged) ? NAN : distanceToLevelCm(averaged, SENSOR_HEIGHT_CM),
+                sensor.airTemperature());
 }
 
 void setup() {
   Serial.begin(115200);
-  randomSeed(micros());
-  Serial.println("HydroSentry ultrasonic driver (simulation)");
-  Serial.println("time_ms,distance_m,filtered_distance_m,h_water_m,R_rise_m_per_s");
+  Serial.setTimeout(50);
+  delay(500);
+
+  Serial.println();
+  Serial.println("# HydroSentry ultrasonic driver (JSN-SR04T)");
+  Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (ECHO through a divider if the sensor outputs 5 V)\n",
+                PIN_US_TRIG, PIN_US_ECHO);
+  Serial.printf("# %u pings per reading, median needs %u good, moving average over %u readings\n",
+                (unsigned)PINGS_PER_READING, (unsigned)MIN_GOOD_PINGS, (unsigned)MOVING_AVERAGE_READINGS);
+  Serial.printf("# valid range %.0f-%.0f cm, sensor height %.0f cm\n", MIN_VALID_DISTANCE_CM,
+                MAX_VALID_DISTANCE_CM, SENSOR_HEIGHT_CM);
+  Serial.println("# type an air temperature in C + Enter to change it");
+
+  sensor.begin();
+  pinMode(PIN_STATUS_LED, OUTPUT);
+  digitalWrite(PIN_STATUS_LED, LOW);
+  Serial.println("t_ms,good_pings,median_cm,average_cm,level_cm,air_temp_c");
 }
 
 void loop() {
-  const uint32_t nowMs = millis();
-  if (nowMs - lastSampleMs < SAMPLE_INTERVAL_MS) {
-    return;
+  checkSerialForTemperature();
+  uint32_t now = millis();
+  if (sensorFault && now - lastLedToggleMs >= 250) {
+    lastLedToggleMs = now;
+    ledOn = !ledOn;
+    digitalWrite(PIN_STATUS_LED, ledOn ? HIGH : LOW);
+  } else if (!sensorFault && ledOn) {
+    ledOn = false;
+    digitalWrite(PIN_STATUS_LED, LOW);
   }
-  lastSampleMs = nowMs;
-
-  const float distanceMeters = readDistanceMeters(nowMs);
-  if (!distanceFilter.addSample(distanceMeters)) {
-    Serial.println("ERROR: invalid ultrasonic distance sample");
-    return;
+  if (now - lastReadMs >= READ_INTERVAL_MS) {
+    lastReadMs = now;
+    takeReading(now);
   }
-
-  const float filteredDistanceMeters = distanceFilter.averageDistanceMeters();
-  const float waterHeightMeters =
-      waterHeightFromDistance(H_REFERENCE_METERS, filteredDistanceMeters);
-
-  float riseRateMetersPerSecond = 0.0f;
-  if (hasPreviousWaterHeight) {
-    const float elapsedSeconds =
-        static_cast<float>(nowMs - previousSampleMs) / 1000.0f;
-    riseRateMetersPerSecond = waterRiseRate(
-        waterHeightMeters, previousWaterHeightMeters, elapsedSeconds);
-  }
-
-  Serial.print(nowMs);
-  Serial.print(',');
-  Serial.print(distanceMeters, 3);
-  Serial.print(',');
-  Serial.print(filteredDistanceMeters, 3);
-  Serial.print(',');
-  Serial.print(waterHeightMeters, 3);
-  Serial.print(',');
-  Serial.println(riseRateMetersPerSecond, 3);
-
-  previousWaterHeightMeters = waterHeightMeters;
-  previousSampleMs = nowMs;
-  hasPreviousWaterHeight = true;
+  delay(10);
 }
