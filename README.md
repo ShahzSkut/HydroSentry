@@ -32,7 +32,8 @@ Select one stage by changing the single `TEST_STAGE` definition at the top of
 `firmware/src/main.cpp`:
 
 - `STAGE_JSN_ONLY`: one JSN-SR04T reading every 500 ms; prints raw/filtered
-  distance and water-level rise rate.
+  distance, water-level rise rate, and `ok`/`too_close`/`no_echo`/`too_far`
+  trigger/echo ping counts for the interval.
 - `STAGE_MIC_AI`: captures INMP441 audio and runs an offline energy stub.
 - `STAGE_FULL_SLEEP_ALARM`: waits 2 seconds on a power-on boot, periodically
   wakes to check water, sleeps when safe, and stays awake to debounce/latch an
@@ -46,6 +47,11 @@ exported model, copy the complete exported Arduino library into
 is a wiring/demo signal, not a trained or field-safe classifier. Confirm the
 sensor geometry, threshold, GPIO8 MOSFET placeholder, board pin routing, and
 3.3-V-safe ECHO level before connecting or relying on the alarm.
+`DEBUG_DIAGNOSTICS` is also at the top of `firmware/src/main.cpp`; leave it at
+`1` during bench tests to print reset reasons and actionable JSN/I2S fault
+hints. The staged JSN path uses trigger/echo on GPIO1/2, a 25 ms echo timeout,
+and five pings spaced 50 ms apart for each 500 ms report. `pulseIn()` is
+bounded by the short timeout; the inter-ping schedule does not use a delay loop.
 
 ### Offline audio AI
 
@@ -61,15 +67,16 @@ training/export happens separately on a computer.
    Set **Tools → USB CDC On Boot → Enabled** for the ESP32-S3 board, then open
    Serial Monitor at 115200 baud. You should see boot/I2S status and repeated
    `peak`/`rms` readings; clap or speak near the mic and check that they
-   increase. This diagnostic uses SD GPIO1, L/R GPIO4 (driven LOW), WS GPIO5,
-   and SCK GPIO6. Use
+   increase. This legacy diagnostic's source defaults to SD GPIO1, L/R GPIO4
+   (driven LOW), WS GPIO5, and SCK GPIO6; edit its I2S pin definitions if
+   testing the staged firmware's GPIO4/5/6/7 mic map. Use
    `firmware/ultrasonic_driver/ultrasonic_driver.ino` as the separate sensor
-   diagnostic; it uses TRIG GPIO11 and ECHO GPIO10. Put a divider or level
-   shifter on ECHO if it outputs 5 V. GPIO10 is also assigned to LoRa NSS in
-   the shared pin map, so this is for standalone sensor testing, not combined
-   LoRa operation. The diagnostic buzzer signal is GPIO12; it is an active
-   buzzer and shares the upstream microphone SCK pin, so do not use both
-   together. Use a GPIO-compatible buzzer module or a transistor driver.
+   diagnostic; `pins_upstream.h` uses TRIG GPIO9 and ECHO GPIO10.
+   Change those constants only if your wires are on different GPIOs. Put a
+   divider or level shifter on ECHO if it outputs 5 V. The standalone
+   diagnostic buzzer signal is GPIO12; leave it disconnected during the
+   sensor-only test. The staged PlatformIO firmware separately uses TRIG/ECHO
+   GPIO1/2.
    It beeps briefly every 2 seconds only after repeated TOO_CLOSE readings;
    NO_ECHO does not trigger the buzzer.
 2. Open `firmware/model_mic_test/model_mic_test.ino` and upload it. Check that
@@ -80,7 +87,9 @@ training/export happens separately on a computer.
    to test mic inference with the ultrasonic sensor and siren safety logic.
    Its audio wiring is GPIO41 (SD), GPIO40 (WS), GPIO42 (SCK), with L/R tied
    to GND; this differs from the standalone mic test. The detailed bench
-   sequence is in `firmware/integration_test/BENCH_TEST.md`.
+   sequence is in `firmware/integration_test/BENCH_TEST.md`. That older sketch
+   also uses `pulseIn()` trigger/echo mode but has its own GPIO5/6 sensor
+   wiring; match its pin map before using it.
 
 The bundled model expects 16 kHz audio in one-second windows and has those
 three labels. The training/test dataset folders currently contain placeholders;

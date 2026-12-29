@@ -12,3 +12,4 @@ struct AudioClassification {
 
 bool audioClassifierBegin();
 AudioClassification audioClassifierRun();
+void audioClassifierSetDebugDiagnostics(bool enabled);

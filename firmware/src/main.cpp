@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "audio_classifier.h"
 #include "driver/gpio.h"
@@ -11,16 +12,23 @@
 #define STAGE_MIC_AI 2
 #define STAGE_FULL_SLEEP_ALARM 3
 #define TEST_STAGE STAGE_JSN_ONLY
+#define DEBUG_DIAGNOSTICS 1
 
-// Requested pin map. ESP32-S3 strap pins are GPIO0, 3, 45, and 46; GPIO1-7
-// aren't straps, but may be routed to board peripherals. Verify the board
-// schematic, and level-shift JSN ECHO if it can output 5 V (S3 GPIOs are not
-// 5-V tolerant). In particular, check GPIO1/2 and GPIO4-7 against board use.
+// Pin sanity/conflict check:
+// - This build reserves GPIO1/2 for JSN TRIG/ECHO, GPIO4-7 for INMP441,
+//   and GPIO8 for the provisional MOSFET signal. Do not reuse these for LoRa,
+//   LEDs, buttons, or another peripheral in this build.
+// - ESP32-S3 strapping pins are GPIO0, 3, 45, and 46. The listed pins are not
+//   the standard strap pins, but board-specific routing may still conflict.
+// - ESP32-S3 GPIOs are not 5-V tolerant; level-shift JSN ECHO if needed.
 constexpr gpio_num_t US_TRIG_PIN = GPIO_NUM_1;
 constexpr gpio_num_t US_ECHO_PIN = GPIO_NUM_2;
 constexpr gpio_num_t BUZZER_MOSFET_PIN = GPIO_NUM_8;  // TODO: confirm board pin
 constexpr uint32_t ECHO_TIMEOUT_US = 25000;
 constexpr uint32_t READ_INTERVAL_MS = 500;
+constexpr uint32_t PING_GAP_MS = 50;
+constexpr uint8_t PINGS_PER_READING = 5;
+constexpr uint8_t MIN_GOOD_PINGS = 3;
 constexpr float MIN_DISTANCE_CM = 25.0f;
 constexpr float MAX_DISTANCE_CM = 425.0f;
 constexpr float SENSOR_HEIGHT_CM = 300.0f;  // TODO: set from installation geometry
@@ -32,6 +40,7 @@ constexpr uint8_t CLOSE_CONFIRM_SAMPLES = 2;
 constexpr uint8_t SAFE_CONFIRM_SAMPLES = 3;
 constexpr uint8_t CLEAR_CONFIRM_SAMPLES = 3;
 constexpr uint32_t ALARM_COOLDOWN_MS = 5000;
+constexpr uint8_t NO_ECHO_FAULT_PINGS = 5;
 
 namespace {
 
@@ -74,17 +83,79 @@ class DistanceFilter {
   float value_ = NAN;
 };
 
+enum class PingStatus : uint8_t { Ok, TooClose, NoEcho, TooFar };
+
+struct PingResult {
+  PingStatus status;
+  uint32_t echoUs;
+  float distanceCm;
+};
+
+struct PingCounts {
+  uint8_t ok;
+  uint8_t tooClose;
+  uint8_t noEcho;
+  uint8_t tooFar;
+};
+
 struct WaterReading {
   bool valid;
   float rawCm;
   float filteredCm;
+  float riseRateCmPerSecond;
   uint32_t timestampMs;
+  PingCounts pings;
 };
 
 DistanceFilter distanceFilter;
 uint32_t lastReadMs = 0;
 float previousLevelCm = NAN;
 uint32_t previousLevelAtMs = 0;
+uint8_t consecutiveNoEchoPings = 0;
+bool sensorFault = false;
+bool noEchoHintPrinted = false;
+PingResult jsnBatch[PINGS_PER_READING];
+bool jsnBatchActive = false;
+uint8_t jsnBatchIndex = 0;
+uint32_t nextBatchPingMs = 0;
+
+const char* resetReasonName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_SW: return "SOFTWARE";
+    case ESP_RST_PANIC: return "PANIC";
+    default: return "OTHER";
+  }
+}
+
+void recordPingStatus(PingStatus status) {
+  if (status == PingStatus::NoEcho) {
+    if (consecutiveNoEchoPings < UINT8_MAX) ++consecutiveNoEchoPings;
+    if (consecutiveNoEchoPings >= NO_ECHO_FAULT_PINGS && !sensorFault) {
+      sensorFault = true;
+      Serial.println("STATE:SENSOR_FAULT JSN repeated_no_echo");
+    }
+#if DEBUG_DIAGNOSTICS
+    if (consecutiveNoEchoPings >= NO_ECHO_FAULT_PINGS && !noEchoHintPrinted) {
+      noEchoHintPrinted = true;
+      Serial.println("DIAG:JSN no_echo: check sensor supply (often 5V), shared GND, TRIG=GPIO1/ECHO=GPIO2 wiring and swap, ECHO divider/level shifter, and blind-zone obstruction.");
+    }
+#endif
+    return;
+  }
+
+  consecutiveNoEchoPings = 0;
+  noEchoHintPrinted = false;
+  if (sensorFault) {
+    sensorFault = false;
+    Serial.println("STATE:SENSOR_RECOVERED JSN echo_returned");
+  }
+}
 
 void beginUltrasonic() {
   pinMode(US_TRIG_PIN, OUTPUT);
@@ -92,7 +163,7 @@ void beginUltrasonic() {
   pinMode(US_ECHO_PIN, INPUT);
 }
 
-WaterReading readWater(uint32_t nowMs) {
+PingResult readPing() {
   digitalWrite(US_TRIG_PIN, LOW);
   delayMicroseconds(3);
   digitalWrite(US_TRIG_PIN, HIGH);
@@ -100,44 +171,122 @@ WaterReading readWater(uint32_t nowMs) {
   digitalWrite(US_TRIG_PIN, LOW);
 
   const uint32_t echoUs = pulseIn(US_ECHO_PIN, HIGH, ECHO_TIMEOUT_US);
-  if (echoUs == 0) return {false, NAN, distanceFilter.value(), nowMs};
+  if (echoUs == 0) return {PingStatus::NoEcho, 0, NAN};
 
-  const float rawCm = static_cast<float>(echoUs) * 0.0343f * 0.5f;
-  if (rawCm > MAX_DISTANCE_CM) {
-    return {false, rawCm, distanceFilter.value(), nowMs};
+  const float distanceCm = static_cast<float>(echoUs) * 0.0343f * 0.5f;
+  if (distanceCm < MIN_DISTANCE_CM) {
+    return {PingStatus::TooClose, echoUs, distanceCm};
   }
-  // An echo inside the JSN blind zone is not a precise distance, but it is a
-  // conservative water-too-close indication for the independent alarm path.
-  if (rawCm < MIN_DISTANCE_CM) return {true, rawCm, distanceFilter.value(), nowMs};
-  return {true, rawCm, distanceFilter.add(rawCm), nowMs};
+  if (distanceCm > MAX_DISTANCE_CM) {
+    return {PingStatus::TooFar, echoUs, distanceCm};
+  }
+  return {PingStatus::Ok, echoUs, distanceCm};
 }
 
-float riseRateCmPerSecond(const WaterReading& reading) {
-  if (!reading.valid || !isfinite(reading.filteredCm)) return NAN;
-  const float levelCm = SENSOR_HEIGHT_CM - reading.filteredCm;
+void addPingCount(PingCounts& counts, PingStatus status) {
+  switch (status) {
+    case PingStatus::Ok: ++counts.ok; break;
+    case PingStatus::TooClose: ++counts.tooClose; break;
+    case PingStatus::NoEcho: ++counts.noEcho; break;
+    case PingStatus::TooFar: ++counts.tooFar; break;
+  }
+}
+
+float updateRiseRate(float filteredCm, uint32_t timestampMs) {
+  if (!isfinite(filteredCm)) return NAN;
+  const float levelCm = SENSOR_HEIGHT_CM - filteredCm;
   float rate = 0.0f;
-  if (isfinite(previousLevelCm) && reading.timestampMs > previousLevelAtMs) {
-    const float elapsedSeconds = (reading.timestampMs - previousLevelAtMs) / 1000.0f;
+  if (isfinite(previousLevelCm) && timestampMs > previousLevelAtMs) {
+    const float elapsedSeconds = (timestampMs - previousLevelAtMs) / 1000.0f;
     rate = (levelCm - previousLevelCm) / elapsedSeconds;
   }
   previousLevelCm = levelCm;
-  previousLevelAtMs = reading.timestampMs;
+  previousLevelAtMs = timestampMs;
   return rate;
 }
 
 void printWaterReading(const WaterReading& reading) {
-  if (!reading.valid) {
-    Serial.printf("water raw_cm=%.1f filtered_cm=%.1f rise_cm_s=nan status=invalid_or_no_echo\n",
-                  reading.rawCm, reading.filteredCm);
-    return;
+  Serial.printf("water raw_cm=%.1f filtered_cm=%.1f rise_cm_s=%.2f "
+                "pings_ok=%u pings_too_close=%u pings_no_echo=%u pings_too_far=%u\n",
+                reading.rawCm, reading.filteredCm, reading.riseRateCmPerSecond,
+                static_cast<unsigned>(reading.pings.ok),
+                static_cast<unsigned>(reading.pings.tooClose),
+                static_cast<unsigned>(reading.pings.noEcho),
+                static_cast<unsigned>(reading.pings.tooFar));
+}
+
+WaterReading makeSinglePingReading(const PingResult& ping, uint32_t timestampMs) {
+  recordPingStatus(ping.status);
+  PingCounts counts = {};
+  addPingCount(counts, ping.status);
+
+  const bool valid = ping.status == PingStatus::Ok || ping.status == PingStatus::TooClose;
+  const float filteredCm = ping.status == PingStatus::Ok
+                               ? distanceFilter.add(ping.distanceCm)
+                               : distanceFilter.value();
+  const float rawCm = ping.status == PingStatus::NoEcho ? NAN : ping.distanceCm;
+  const float riseRate = ping.status == PingStatus::Ok
+                             ? updateRiseRate(filteredCm, timestampMs)
+                             : NAN;
+  return {valid, rawCm, filteredCm, riseRate,
+          timestampMs, counts};
+}
+
+float medianGoodPings(const float* values, uint8_t count) {
+  if (count < MIN_GOOD_PINGS) return NAN;
+  float sorted[PINGS_PER_READING];
+  for (uint8_t i = 0; i < count; ++i) sorted[i] = values[i];
+  for (uint8_t i = 1; i < count; ++i) {
+    const float item = sorted[i];
+    uint8_t j = i;
+    while (j > 0 && sorted[j - 1] > item) {
+      sorted[j] = sorted[j - 1];
+      --j;
+    }
+    sorted[j] = item;
   }
-  if (reading.rawCm < MIN_DISTANCE_CM) {
-    Serial.printf("water raw_cm=%.1f filtered_cm=%.1f rise_cm_s=nan status=too_close_blind_zone\n",
-                  reading.rawCm, reading.filteredCm);
-    return;
+  return count % 2 == 0 ? (sorted[count / 2 - 1] + sorted[count / 2]) * 0.5f
+                        : sorted[count / 2];
+}
+
+WaterReading makeBatchReading(const PingResult* results, uint8_t count,
+                              uint32_t timestampMs) {
+  PingCounts counts = {};
+  float goodDistances[PINGS_PER_READING];
+  uint8_t goodCount = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    recordPingStatus(results[i].status);
+    addPingCount(counts, results[i].status);
+    if (results[i].status == PingStatus::Ok) {
+      goodDistances[goodCount++] = results[i].distanceCm;
+    }
   }
-  Serial.printf("water raw_cm=%.1f filtered_cm=%.1f rise_cm_s=%.2f\n",
-                reading.rawCm, reading.filteredCm, riseRateCmPerSecond(reading));
+
+  const float rawCm = medianGoodPings(goodDistances, goodCount);
+  const bool valid = isfinite(rawCm);
+  const float filteredCm = valid ? distanceFilter.add(rawCm) : distanceFilter.value();
+  const float riseRate = valid ? updateRiseRate(filteredCm, timestampMs) : NAN;
+  return {valid, rawCm, filteredCm, riseRate,
+          timestampMs, counts};
+}
+
+void runJsnOnlyStage() {
+  const uint32_t now = millis();
+  if (!jsnBatchActive && now - lastReadMs >= READ_INTERVAL_MS) {
+    lastReadMs = now;
+    jsnBatchActive = true;
+    jsnBatchIndex = 0;
+    nextBatchPingMs = now;
+  }
+  if (!jsnBatchActive || static_cast<int32_t>(now - nextBatchPingMs) < 0) return;
+
+  jsnBatch[jsnBatchIndex++] = readPing();
+  if (jsnBatchIndex >= PINGS_PER_READING) {
+    printWaterReading(makeBatchReading(jsnBatch, jsnBatchIndex, millis()));
+    jsnBatchActive = false;
+  } else {
+    nextBatchPingMs = millis() + PING_GAP_MS;
+  }
 }
 
 void logAudioCheck() {
@@ -216,7 +365,7 @@ void enterDeepSleep() {
 
 void sampleFullMode() {
   Serial.println("STATE:WAKE_JSN");
-  const WaterReading reading = readWater(millis());
+  const WaterReading reading = makeSinglePingReading(readPing(), millis());
   printWaterReading(reading);
 
   if (!reading.valid) {
@@ -287,11 +436,23 @@ void runFullStage() {
 
 void setup() {
   Serial.begin(115200);
+  audioClassifierSetDebugDiagnostics(DEBUG_DIAGNOSTICS != 0);
   beginUltrasonic();
+#if DEBUG_DIAGNOSTICS
+  const esp_reset_reason_t resetReason = esp_reset_reason();
+  Serial.printf("RESET_REASON=%s (%d)\n", resetReasonName(resetReason),
+                static_cast<int>(resetReason));
+#endif
 
 #if TEST_STAGE == STAGE_JSN_ONLY
   Serial.println("HydroSentry STAGE_JSN_ONLY");
   Serial.println("JSN-SR04T TRIG=GPIO1 ECHO=GPIO2; ECHO must be <=3.3V");
+  Serial.printf("Echo timeout=%luus, ping gap=%lums; pings=%u (min good=%u), report=%lums\n",
+                static_cast<unsigned long>(ECHO_TIMEOUT_US),
+                static_cast<unsigned long>(PING_GAP_MS),
+                static_cast<unsigned>(PINGS_PER_READING),
+                static_cast<unsigned>(MIN_GOOD_PINGS),
+                static_cast<unsigned long>(READ_INTERVAL_MS));
 #elif TEST_STAGE == STAGE_MIC_AI
   Serial.println("HydroSentry STAGE_MIC_AI");
   Serial.println("INMP441 SD=GPIO4 LR=GPIO5 WS=GPIO6 SCK=GPIO7");
@@ -316,11 +477,7 @@ void setup() {
 
 void loop() {
 #if TEST_STAGE == STAGE_JSN_ONLY
-  const uint32_t now = millis();
-  if (now - lastReadMs >= READ_INTERVAL_MS) {
-    lastReadMs = now;
-    printWaterReading(readWater(now));
-  }
+  runJsnOnlyStage();
   yield();
 #elif TEST_STAGE == STAGE_MIC_AI
   static uint32_t lastInferenceMs = 0;

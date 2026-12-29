@@ -23,8 +23,8 @@
 // ---------------------------------------------------------------------------
 constexpr uint32_t READ_INTERVAL_MS  = 2000;  // one water-level reading every 2 s
 constexpr uint8_t  PINGS_PER_READING = 5;     // median of 5 pings rejects splashes
-constexpr uint32_t PING_GAP_MS       = 60;    // JSN-SR04T needs ~50 ms between pings
-constexpr uint32_t ECHO_TIMEOUT_US   = 30000; // ~5 m round trip; no echo = bad ping
+constexpr uint32_t PING_GAP_MS       = 50;    // JSN-SR04T needs about 50 ms between pings
+constexpr uint32_t ECHO_TIMEOUT_US   = 30000; // bounded pulseIn timeout
 constexpr uint32_t RATE_WINDOW_MS    = 120000;// rise rate fitted over the last 2 min
 
 // ---------------------------------------------------------------------------
@@ -33,8 +33,6 @@ constexpr uint32_t RATE_WINDOW_MS    = 120000;// rise rate fitted over the last 
 // Vertical distance from the sensor face down to the reference point
 // (e.g. the riverbed or a marked gauge zero). Water level = this - distance.
 constexpr float SENSOR_HEIGHT_CM = 300.0f;
-// Air temperature at the sensor sets the speed of sound (~0.18% per degree,
-// so a 10 C error is ~5 cm at 3 m). Typical Malaysian riverside air ~27 C.
 constexpr float AIR_TEMP_C = 27.0f;
 // JSN-SR04T blind zone and practical maximum range.
 constexpr float MIN_VALID_DISTANCE_CM = 25.0f;

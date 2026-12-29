@@ -1,12 +1,13 @@
 #include "audio_classifier.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "driver/i2s.h"
 #include "esp_err.h"
 
-// Set to 1 after adding HydroSentry_inferencing.h to firmware/include.
+// Set to 1 after copying the Edge Impulse export into firmware/lib.
 #ifndef HYDROSENTRY_USE_EDGE_IMPULSE
 #define HYDROSENTRY_USE_EDGE_IMPULSE 0
 #endif
@@ -36,6 +37,9 @@ constexpr size_t AUDIO_FRAME_SAMPLES = 1024;
 int16_t audioFrame[AUDIO_FRAME_SAMPLES];
 int32_t i2sChunk[I2S_CHUNK_SAMPLES];
 bool micReady = false;
+bool debugDiagnostics = true;
+uint8_t consecutiveSilentFrames = 0;
+bool silentMicHintPrinted = false;
 
 bool installI2sMic() {
   digitalWrite(MIC_LR_PIN, LOW);
@@ -88,9 +92,15 @@ bool captureFrame(float& rms, int32_t& peak) {
     size_t bytesRead = 0;
     const esp_err_t error = i2s_read(I2S_PORT, i2sChunk, sizeof(i2sChunk),
                                      &bytesRead, pdMS_TO_TICKS(100));
-    if (error != ESP_OK || bytesRead == 0) {
-      Serial.printf("I2S frame read failed: %s\n",
-                    error == ESP_OK ? "no samples" : esp_err_to_name(error));
+    if (error != ESP_OK) {
+      Serial.printf("I2S frame read failed: %s\n", esp_err_to_name(error));
+      return false;
+    }
+    if (bytesRead == 0) {
+      Serial.println("I2S returned 0 bytes.");
+      if (debugDiagnostics) {
+        Serial.println("DIAG:INMP441 check 3.3V/GND, LR/SEL LOW, and BCLK/WS/SD wiring.");
+      }
       return false;
     }
 
@@ -125,10 +135,24 @@ bool audioClassifierBegin() {
   return micReady;
 }
 
+void audioClassifierSetDebugDiagnostics(bool enabled) {
+  debugDiagnostics = enabled;
+}
+
 AudioClassification audioClassifierRun() {
   AudioClassification result = {false, NAN, NAN, 0, "unavailable"};
   if (!micReady && !audioClassifierBegin()) return result;
   if (!captureFrame(result.rms, result.peak)) return result;
+  if (result.peak == 0 && result.rms == 0.0f) {
+    if (consecutiveSilentFrames < UINT8_MAX) ++consecutiveSilentFrames;
+    if (debugDiagnostics && consecutiveSilentFrames >= 3 && !silentMicHintPrinted) {
+      silentMicHintPrinted = true;
+      Serial.println("DIAG:INMP441 peak/RMS flat at zero: check 3.3V rail, LR/SEL LOW, and BCLK/WS/SD wiring.");
+    }
+  } else {
+    consecutiveSilentFrames = 0;
+    silentMicHintPrinted = false;
+  }
 
 #if HYDROSENTRY_USE_EDGE_IMPULSE
   signal_t signal;

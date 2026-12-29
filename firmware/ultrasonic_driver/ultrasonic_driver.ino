@@ -3,12 +3,11 @@
 // Just the ultrasonic sensor on an ESP32-S3. No LoRa, no alarm logic.
 // Open in the Arduino IDE, upload, then open the Serial Monitor at 115200.
 //
-// Every reading prints one CSV line:
-//   each ping (echo time, distance, status) -> median -> moving average
+// The sensor is in trigger/echo mode. Each reading prints five bounded pings,
+// then a median and moving average.
 // Hold the sensor over a bucket of water and compare with a tape measure.
 //
-// Type a number + Enter in the serial monitor to set the air temperature (C),
-// e.g. "31.5". It changes the speed of sound used for the conversion.
+// Type an air temperature in C + Enter to update the speed-of-sound correction.
 
 #include <Arduino.h>
 #include "level_math.h"
@@ -50,13 +49,15 @@ static void checkSerialForTemperature() {
   String line = Serial.readStringUntil('\n');
   line.trim();
   if (line.length() == 0) return;
-  float t = line.toFloat();
-  if (t < -10.0f || t > 60.0f) {
-    Serial.printf("# ignored '%s' - give the air temperature in C, e.g. 27.5\n", line.c_str());
+  const float temperature = line.toFloat();
+  if (temperature < -10.0f || temperature > 60.0f) {
+    Serial.printf("# ignored '%s' - enter air temperature in C, e.g. 27.5\n",
+                  line.c_str());
     return;
   }
-  sensor.setAirTemperature(t);
-  Serial.printf("# air temperature %.1f C -> speed of sound %.5f cm/us\n", t, soundSpeedCmPerUs(t));
+  sensor.setAirTemperature(temperature);
+  Serial.printf("# air temperature %.1f C -> speed of sound %.5f cm/us\n",
+                temperature, soundSpeedCmPerUs(temperature));
 }
 
 static void takeReading(uint32_t nowMs) {
@@ -74,8 +75,9 @@ static void takeReading(uint32_t nowMs) {
       case PingStatus::NoEcho: ++noEcho; break;
       case PingStatus::TooFar: ++tooFar; break;
     }
-    Serial.printf("# ping %u: echo %lu us, %.1f cm, %s\n", (unsigned)i, (unsigned long)p.echoUs,
-                  p.distanceCm, pingStatusName(p.status));
+    Serial.printf("# ping %u: echo %lu us, %.1f cm, %s\n",
+                  (unsigned)i, (unsigned long)p.echoUs, p.distanceCm,
+                  pingStatusName(p.status));
   }
 
   const bool mostlyTooClose = tooClose > PINGS_PER_READING / 2;
@@ -110,7 +112,8 @@ static void takeReading(uint32_t nowMs) {
                 (unsigned long)nowMs, (unsigned)good, (unsigned)tooClose, (unsigned)noEcho,
                 (unsigned)tooFar, median, averaged,
                 isnan(averaged) ? NAN : distanceToLevelCm(averaged, SENSOR_HEIGHT_CM),
-                sensor.airTemperature(), (unsigned)tooCloseAlert);
+                sensor.airTemperature(),
+                (unsigned)tooCloseAlert);
 }
 
 static void updateBuzzer(uint32_t nowMs) {
@@ -141,16 +144,18 @@ void setup() {
 
   Serial.println();
   Serial.println("# HydroSentry ultrasonic driver (JSN-SR04T)");
-  Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (ECHO through a divider if the sensor outputs 5 V)\n",
+  Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (through a divider/level shifter if ECHO is 5 V)\n",
                 PIN_US_TRIG, PIN_US_ECHO);
+  Serial.printf("# %u pings per reading, min gap %lu ms, echo timeout %lu us\n",
+                (unsigned)PINGS_PER_READING, (unsigned long)PING_GAP_MS,
+                (unsigned long)ECHO_TIMEOUT_US);
   Serial.printf("# active buzzer signal GPIO%d; beep on repeated TOO_CLOSE only, every %lu ms\n",
                 PIN_BUZZER, (unsigned long)BUZZER_REPEAT_MS);
   Serial.printf("# %u pings per reading, median needs %u good, moving average over %u readings\n",
                 (unsigned)PINGS_PER_READING, (unsigned)MIN_GOOD_PINGS, (unsigned)MOVING_AVERAGE_READINGS);
   Serial.printf("# valid range %.0f-%.0f cm, sensor height %.0f cm\n", MIN_VALID_DISTANCE_CM,
                 MAX_VALID_DISTANCE_CM, SENSOR_HEIGHT_CM);
-  Serial.println("# type an air temperature in C + Enter to change it");
-
+  Serial.println("# type air temperature in C + Enter to update sound-speed correction");
   sensor.begin();
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);

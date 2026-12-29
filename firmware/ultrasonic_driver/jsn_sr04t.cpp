@@ -1,6 +1,7 @@
 #include "jsn_sr04t.h"
 
 #include <Arduino.h>
+#include <math.h>
 #include "level_math.h"
 
 const char* pingStatusName(PingStatus s) {
@@ -31,37 +32,37 @@ void JsnSr04t::setAirTemperature(float airTempC) {
 
 PingResult JsnSr04t::ping() {
   if (pinged_) {
-    uint32_t since = millis() - lastPingMs_;
+    const uint32_t since = millis() - lastPingMs_;
     if (since < config_.minPingGapMs) delay(config_.minPingGapMs - since);
   }
 
   digitalWrite(trigPin_, LOW);
   delayMicroseconds(4);
   digitalWrite(trigPin_, HIGH);
-  delayMicroseconds(20);  // JSN-SR04T wants >= 10 us; some versions need ~20 us
+  delayMicroseconds(20);
   digitalWrite(trigPin_, LOW);
 
-  PingResult r;
-  r.echoUs = pulseIn(echoPin_, HIGH, config_.echoTimeoutUs);
+  PingResult result;
+  result.echoUs = pulseIn(echoPin_, HIGH, config_.echoTimeoutUs);
   lastPingMs_ = millis();
   pinged_ = true;
 
-  r.distanceCm = NAN;
-  if (r.echoUs == 0) {
-    r.status = PingStatus::NoEcho;
-    return r;
+  result.distanceCm = NAN;
+  if (result.echoUs == 0) {
+    result.status = PingStatus::NoEcho;
+    return result;
   }
 
-  float d = echoToDistanceCm(r.echoUs, soundSpeedCmPerUs_);
-  if (d < config_.minDistanceCm) {
-    r.status = PingStatus::TooClose;
-  } else if (d > config_.maxDistanceCm) {
-    r.status = PingStatus::TooFar;
+  const float distanceCm = echoToDistanceCm(result.echoUs, soundSpeedCmPerUs_);
+  if (distanceCm < config_.minDistanceCm) {
+    result.status = PingStatus::TooClose;
+  } else if (distanceCm > config_.maxDistanceCm) {
+    result.status = PingStatus::TooFar;
   } else {
-    r.status = PingStatus::Ok;
-    r.distanceCm = d;
+    result.status = PingStatus::Ok;
+    result.distanceCm = distanceCm;
   }
-  return r;
+  return result;
 }
 
 float JsnSr04t::medianCm(uint8_t count, uint8_t minGood, uint8_t* goodOut) {
@@ -69,7 +70,7 @@ float JsnSr04t::medianCm(uint8_t count, uint8_t minGood, uint8_t* goodOut) {
   float pings[16];
   uint8_t good = 0;
   for (uint8_t i = 0; i < count; i++) {
-    pings[i] = ping().distanceCm;  // NAN for bad pings
+    pings[i] = ping().distanceCm;
     if (!isnan(pings[i])) good++;
   }
   if (goodOut) *goodOut = good;
