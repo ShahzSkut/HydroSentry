@@ -13,8 +13,8 @@
 // Standalone bench pinout; GPIO14 conflicts with LoRa reset in pins_shared.h.
 #define SIREN_CTRL_PIN 14
 #define STATUS_LED_PIN 16
-#define US_TRIG_PIN 5
-#define US_ECHO_PIN 6
+#define US_TRIG_PIN 1   // the INMP441 uses 4-7 on the bench board
+#define US_ECHO_PIN 2
 
 constexpr float SENSOR_HEIGHT_M = 3.00f;
 constexpr float DANGER_WATER_LEVEL_M = 0.80f;

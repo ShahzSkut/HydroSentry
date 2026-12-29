@@ -16,13 +16,13 @@ The first upload is slow (several minutes) because the AI library is large.
 
 | Part | ESP32-S3 pin | Notes |
 |---|---|---|
-| INMP441 SCK | GPIO42 | |
-| INMP441 WS | GPIO40 | |
-| INMP441 SD | GPIO41 | |
-| INMP441 L/R | GND | picks the left channel |
+| INMP441 SD | GPIO4 | |
+| INMP441 L/R | GPIO5 | code holds it LOW = left channel |
+| INMP441 WS | GPIO6 | |
+| INMP441 SCK | GPIO7 | |
 | INMP441 VDD / GND | 3.3 V / GND | **not 5 V** |
-| JSN-SR04T TRIG | GPIO5 | |
-| JSN-SR04T ECHO | GPIO6 | through a divider/level shifter if ECHO is 5 V |
+| JSN-SR04T TRIG | GPIO1 | |
+| JSN-SR04T ECHO | GPIO2 | through a divider/level shifter if ECHO is 5 V |
 | Siren MOSFET gate | GPIO14 | 10 kOhm gate-to-ground; siren on its own 12 V supply |
 | Status LED | GPIO16 | |
 
