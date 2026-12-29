@@ -17,6 +17,36 @@ Manager. Select **ESP32S3 Dev Module** and **115200 baud** for Serial Monitor.
 Each sketch is separate: open its `.ino` file directly and upload it with the
 other `.cpp` and `.h` files in that same sketch folder.
 
+### Staged ESP32-S3 firmware: PlatformIO
+
+The staged application is in `firmware/src/main.cpp`. Install PlatformIO Core,
+then build, upload, or open the serial monitor from the repository root:
+
+```text
+pio run -d firmware -e hydrosentry-esp32s3
+pio run -d firmware -e hydrosentry-esp32s3 -t upload
+pio device monitor -d firmware -b 115200
+```
+
+Select one stage by changing the single `TEST_STAGE` definition at the top of
+`firmware/src/main.cpp`:
+
+- `STAGE_JSN_ONLY`: one JSN-SR04T reading every 500 ms; prints raw/filtered
+  distance and water-level rise rate.
+- `STAGE_MIC_AI`: captures INMP441 audio and runs an offline energy stub.
+- `STAGE_FULL_SLEEP_ALARM`: waits 2 seconds on a power-on boot, periodically
+  wakes to check water, sleeps when safe, and stays awake to debounce/latch an
+  alarm when the raw reading crosses the threshold. Inference is diagnostic;
+  Path A's water threshold controls the alarm independently.
+
+`firmware/src/audio_classifier.cpp` contains the Edge Impulse hook. To use the
+exported model, copy the complete exported Arduino library into
+`firmware/lib/` (not only its header), set `HYDROSENTRY_USE_EDGE_IMPULSE` to
+`1`, and confirm the model's `abnormal_water` label. The default energy score
+is a wiring/demo signal, not a trained or field-safe classifier. Confirm the
+sensor geometry, threshold, GPIO8 MOSFET placeholder, board pin routing, and
+3.3-V-safe ECHO level before connecting or relying on the alarm.
+
 ### Offline audio AI
 
 The repo already contains an Edge Impulse Arduino export at
