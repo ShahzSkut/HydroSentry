@@ -8,6 +8,8 @@ for the integration sketch as noted below before running the combined test:
 3. `firmware/integration_test/integration_test.ino`: ultrasonic + mic + AI + siren.
 
 Arduino IDE settings: board **ESP32S3 Dev Module**, Serial Monitor **115200**.
+For raw mic test output on the board's USB port, set **Tools → USB CDC On Boot
+→ Enabled**.
 
 ## Wiring
 
@@ -22,8 +24,11 @@ Arduino IDE settings: board **ESP32S3 Dev Module**, Serial Monitor **115200**.
 | INMP441 SD (integration test) | GPIO41 | |
 | INMP441 L/R (integration test) | GND | selects left channel |
 | INMP441 VDD / GND | 3.3 V / GND | **not 5 V** |
-| JSN-SR04T TRIG | GPIO5 | |
-| JSN-SR04T ECHO | GPIO6 | through a divider/level shifter if ECHO is 5 V |
+| JSN-SR04T TRIG (standalone diagnostic) | GPIO11 | |
+| JSN-SR04T ECHO (standalone diagnostic) | GPIO10 | through a divider/level shifter if ECHO is 5 V; conflicts with shared LoRa NSS |
+| Active buzzer signal (standalone diagnostic) | GPIO12 | Beeps on repeated TOO_CLOSE only; use a driver for a higher-current buzzer; conflicts with upstream mic SCK |
+| JSN-SR04T TRIG (integration test) | GPIO5 | |
+| JSN-SR04T ECHO (integration test) | GPIO6 | through a divider/level shifter if ECHO is 5 V |
 | Siren MOSFET gate | GPIO14 | 10 kOhm gate-to-ground; siren on its own 12 V supply |
 | Status LED | GPIO16 | |
 

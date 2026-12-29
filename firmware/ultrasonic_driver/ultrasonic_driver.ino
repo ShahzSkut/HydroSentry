@@ -32,9 +32,18 @@ static JsnSr04t sensor(PIN_US_TRIG, PIN_US_ECHO, sensorConfig());
 static MovingAverage smoothing(MOVING_AVERAGE_READINGS);
 static uint32_t lastReadMs = 0;
 static uint32_t lastLedToggleMs = 0;
+static uint32_t lastBuzzerBeepMs = 0;
+static uint32_t buzzerOffAtMs = 0;
 static uint8_t consecutiveBadReadings = 0;
+static uint8_t consecutiveTooCloseReadings = 0;
 static bool sensorFault = false;
 static bool ledOn = false;
+static bool buzzerOn = false;
+static bool tooCloseAlert = false;
+
+constexpr uint32_t BUZZER_REPEAT_MS = 2000;
+constexpr uint32_t BUZZER_BEEP_MS = 180;
+constexpr uint8_t TOO_CLOSE_READINGS_TO_ALERT = 2;
 
 static void checkSerialForTemperature() {
   if (!Serial.available()) return;
@@ -53,13 +62,31 @@ static void checkSerialForTemperature() {
 static void takeReading(uint32_t nowMs) {
   float pings[16];
   uint8_t good = 0;
+  uint8_t tooClose = 0;
+  uint8_t noEcho = 0;
+  uint8_t tooFar = 0;
   for (uint8_t i = 0; i < PINGS_PER_READING; i++) {
     PingResult p = sensor.ping();
     pings[i] = p.distanceCm;
-    if (p.status == PingStatus::Ok) good++;
+    switch (p.status) {
+      case PingStatus::Ok: ++good; break;
+      case PingStatus::TooClose: ++tooClose; break;
+      case PingStatus::NoEcho: ++noEcho; break;
+      case PingStatus::TooFar: ++tooFar; break;
+    }
     Serial.printf("# ping %u: echo %lu us, %.1f cm, %s\n", (unsigned)i, (unsigned long)p.echoUs,
                   p.distanceCm, pingStatusName(p.status));
   }
+
+  const bool mostlyTooClose = tooClose > PINGS_PER_READING / 2;
+  if (mostlyTooClose) {
+    if (consecutiveTooCloseReadings < TOO_CLOSE_READINGS_TO_ALERT) {
+      ++consecutiveTooCloseReadings;
+    }
+  } else {
+    consecutiveTooCloseReadings = 0;
+  }
+  tooCloseAlert = consecutiveTooCloseReadings >= TOO_CLOSE_READINGS_TO_ALERT;
 
   float median = medianOfValid(pings, PINGS_PER_READING, MIN_GOOD_PINGS);
   float averaged;
@@ -79,9 +106,32 @@ static void takeReading(uint32_t nowMs) {
     Serial.println("SENSOR_RECOVERED");
   }
 
-  Serial.printf("%lu,%u,%.1f,%.1f,%.1f,%.1f\n", (unsigned long)nowMs, (unsigned)good, median, averaged,
+  Serial.printf("%lu,%u,%u,%u,%u,%.1f,%.1f,%.1f,%.1f,%u\n",
+                (unsigned long)nowMs, (unsigned)good, (unsigned)tooClose, (unsigned)noEcho,
+                (unsigned)tooFar, median, averaged,
                 isnan(averaged) ? NAN : distanceToLevelCm(averaged, SENSOR_HEIGHT_CM),
-                sensor.airTemperature());
+                sensor.airTemperature(), (unsigned)tooCloseAlert);
+}
+
+static void updateBuzzer(uint32_t nowMs) {
+  if (!tooCloseAlert) {
+    if (buzzerOn) digitalWrite(PIN_BUZZER, LOW);
+    buzzerOn = false;
+    lastBuzzerBeepMs = 0;
+    return;
+  }
+
+  if (buzzerOn && (int32_t)(nowMs - buzzerOffAtMs) >= 0) {
+    digitalWrite(PIN_BUZZER, LOW);
+    buzzerOn = false;
+  }
+
+  if (!buzzerOn && (lastBuzzerBeepMs == 0 || nowMs - lastBuzzerBeepMs >= BUZZER_REPEAT_MS)) {
+    digitalWrite(PIN_BUZZER, HIGH);
+    buzzerOn = true;
+    buzzerOffAtMs = nowMs + BUZZER_BEEP_MS;
+    lastBuzzerBeepMs = nowMs;
+  }
 }
 
 void setup() {
@@ -93,6 +143,8 @@ void setup() {
   Serial.println("# HydroSentry ultrasonic driver (JSN-SR04T)");
   Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (ECHO through a divider if the sensor outputs 5 V)\n",
                 PIN_US_TRIG, PIN_US_ECHO);
+  Serial.printf("# active buzzer signal GPIO%d; beep on repeated TOO_CLOSE only, every %lu ms\n",
+                PIN_BUZZER, (unsigned long)BUZZER_REPEAT_MS);
   Serial.printf("# %u pings per reading, median needs %u good, moving average over %u readings\n",
                 (unsigned)PINGS_PER_READING, (unsigned)MIN_GOOD_PINGS, (unsigned)MOVING_AVERAGE_READINGS);
   Serial.printf("# valid range %.0f-%.0f cm, sensor height %.0f cm\n", MIN_VALID_DISTANCE_CM,
@@ -100,14 +152,17 @@ void setup() {
   Serial.println("# type an air temperature in C + Enter to change it");
 
   sensor.begin();
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, LOW);
   pinMode(PIN_STATUS_LED, OUTPUT);
   digitalWrite(PIN_STATUS_LED, LOW);
-  Serial.println("t_ms,good_pings,median_cm,average_cm,level_cm,air_temp_c");
+  Serial.println("t_ms,good_pings,too_close_pings,no_echo_pings,too_far_pings,median_cm,average_cm,level_cm,air_temp_c,buzzer_alert");
 }
 
 void loop() {
   checkSerialForTemperature();
   uint32_t now = millis();
+  updateBuzzer(now);
   if (sensorFault && now - lastLedToggleMs >= 250) {
     lastLedToggleMs = now;
     ledOn = !ledOn;

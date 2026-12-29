@@ -28,11 +28,20 @@ training/export happens separately on a computer.
 
 1. For a raw mic check without the AI library, open
    `firmware/i2s_audio_capture/i2s_audio_capture/i2s_audio_capture.ino`.
-   At 115200 baud, `peak` and `rms` should increase when you clap or speak
-   near the mic. This diagnostic uses SD GPIO1, L/R GPIO4 (driven LOW), WS
-   GPIO5, and SCK GPIO6. Use
+   Set **Tools → USB CDC On Boot → Enabled** for the ESP32-S3 board, then open
+   Serial Monitor at 115200 baud. You should see boot/I2S status and repeated
+   `peak`/`rms` readings; clap or speak near the mic and check that they
+   increase. This diagnostic uses SD GPIO1, L/R GPIO4 (driven LOW), WS GPIO5,
+   and SCK GPIO6. Use
    `firmware/ultrasonic_driver/ultrasonic_driver.ino` as the separate sensor
-   diagnostic.
+   diagnostic; it uses TRIG GPIO11 and ECHO GPIO10. Put a divider or level
+   shifter on ECHO if it outputs 5 V. GPIO10 is also assigned to LoRa NSS in
+   the shared pin map, so this is for standalone sensor testing, not combined
+   LoRa operation. The diagnostic buzzer signal is GPIO12; it is an active
+   buzzer and shares the upstream microphone SCK pin, so do not use both
+   together. Use a GPIO-compatible buzzer module or a transistor driver.
+   It beeps briefly every 2 seconds only after repeated TOO_CLOSE readings;
+   NO_ECHO does not trigger the buzzer.
 2. Open `firmware/model_mic_test/model_mic_test.ino` and upload it. Check that
    the Serial Monitor prints the three scores (`abnormal_water`,
    `ambient_noise`, `normal_river`) and that mic peak values respond to sound.
