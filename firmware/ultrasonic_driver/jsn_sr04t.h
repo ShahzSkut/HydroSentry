@@ -2,7 +2,14 @@
 
 #include <stdint.h>
 
-// Driver for the JSN-SR04T in trigger/echo mode.
+// Driver for the JSN-SR04T waterproof ultrasonic sensor.
+//
+// Two modes:
+//   TRIG/ECHO (mode 0): pulse TRIG high for 20 us, then time how long ECHO stays high.
+//   Auto (trigPin = -1): the sensor pings by itself; just time its next ECHO pulse.
+//     This is how the bench board is set up. Needs a longer echoTimeoutUs (~200 ms).
+// The echo time covers the trip down to the water and back, so
+//   distance = echo time x speed of sound / 2
 //
 // Wiring: ESP32-S3 pins are NOT 5 V tolerant. If ECHO swings to 5 V, put a
 // voltage divider (e.g. 1k / 2k) or a level shifter on it.
@@ -32,6 +39,7 @@ struct JsnSr04tConfig {
 
 class JsnSr04t {
  public:
+  // trigPin = -1 for auto mode (no TRIG wire).
   JsnSr04t(int trigPin, int echoPin, const JsnSr04tConfig& config = JsnSr04tConfig());
   void begin();
   PingResult ping();

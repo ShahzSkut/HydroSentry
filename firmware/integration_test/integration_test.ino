@@ -3,32 +3,44 @@
 #include <esp_idf_version.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "audio_ai.h"
 
 // First integration bench test: safety_state_machine plus Edge Impulse audio
 // from the INMP441 (see audio_ai.cpp for mic pins).
+// Alarm rule agreed with Shahizz: the water level (JSN) gives the long siren;
+// debris AND rain heard by the AI give only short siren beeps (ADVISORY).
 
 #define SIMULATE_INPUTS 0
 
-// Standalone bench pinout; GPIO14 conflicts with LoRa reset in pins_shared.h.
-#define SIREN_CTRL_PIN 14
+// Bench pinout, matching the JSN-SR04T + siren sketch that worked on the bench.
+// The sensor runs in auto mode: it pings by itself, so there is no TRIG wire.
+#define SIREN_CTRL_PIN 9
 #define STATUS_LED_PIN 16
-#define US_TRIG_PIN 5
-#define US_ECHO_PIN 6
+#define US_ECHO_PIN 10  // sensor TX/ECHO; the INMP441 uses 4-7 on the bench board
 
-constexpr float SENSOR_HEIGHT_M = 3.00f;
-constexpr float DANGER_WATER_LEVEL_M = 0.80f;
-constexpr float CLEAR_WATER_LEVEL_M = 0.70f;
+// Bench values: level = 1.00 m - distance, so the siren turns on with a target
+// at 40 cm or closer and clears above 43 cm, the same as the bench sketch.
+constexpr float SENSOR_HEIGHT_M = 1.00f;
+constexpr float DANGER_WATER_LEVEL_M = 0.60f;
+constexpr float CLEAR_WATER_LEVEL_M = 0.57f;
 constexpr float MAX_RISE_RATE_MPS = 0.03f;
-constexpr float MIN_DISTANCE_CM = 25.0f;
-constexpr float MAX_DISTANCE_CM = 400.0f;
-constexpr float ANOMALY_SCORE_THRESHOLD = 0.70f;
-constexpr uint32_t ECHO_TIMEOUT_US = 30000;
-constexpr uint32_t PING_GAP_MS = 60;
+constexpr float MIN_DISTANCE_CM = 22.0f;   // blind spot
+constexpr float MAX_DISTANCE_CM = 185.0f;
+constexpr float MAX_SPREAD_CM = 10.0f;     // pulses further apart than this = unstable reading
+constexpr uint32_t ECHO_TIMEOUT_US = 200000;  // auto mode: wait for the sensor's next pulse
+constexpr uint8_t PULSES_PER_READING = 5;
+constexpr uint8_t MIN_GOOD_PULSES = 3;
+constexpr uint32_t PULSE_GAP_MS = 20;
 constexpr uint32_t READ_INTERVAL_MS = 2000;
 constexpr uint32_t SIREN_MIN_ON_MS = 5000;
 constexpr uint8_t CONFIRM_RISE_SAMPLES = 2;
-constexpr uint8_t CONFIRM_AUDIO_WINDOWS = 3;
+constexpr uint32_t AUDIO_PAIR_WINDOW_MS = 15000;  // debris and rain must both be heard within this
+constexpr uint8_t BEEP_COUNT = 3;
+constexpr uint32_t BEEP_ON_MS = 500;
+constexpr uint32_t BEEP_OFF_MS = 300;
+constexpr uint32_t BEEP_REPEAT_MS = 10000;  // beep again at most this often while it lasts
 constexpr uint8_t FAULT_AFTER_BAD_READINGS = 5;
 
 enum SystemState {
@@ -42,20 +54,15 @@ struct SensorSample {
   bool valid;
   float waterLevelM;
   unsigned long timestampMs;
-  float audioAnomalyScore;
+  float debrisScore;
+  float rainScore;
   bool audioResultValid;
 };
 
-struct AudioResult {
-  bool valid;
-  float anomalyScore;
-};
-
 SystemState currentState = STATE_NORMAL;
-bool sirenActive = false;
+volatile bool sirenActive = false;  // also read by the beep task
 bool sensorFault = false;
 uint8_t dangerStreak = 0;
-uint8_t audioAnomalyStreak = 0;
 uint8_t badReadingStreak = 0;
 bool hasPrev = false;
 float prevWaterLevelM = 0.0f;
@@ -65,6 +72,11 @@ unsigned long lastReadMs = 0;
 unsigned long lastLedToggleMs = 0;
 bool ledOn = false;
 int32_t lastMicPeak = 0;
+int32_t lastMicRms = 0;
+TaskHandle_t beepTaskHandle = nullptr;
+bool hasBeeped = false;
+bool demoMode = false;  // DEMO ONLY: acts as if debris and rain are heard, see checkDemoKey()
+unsigned long lastBeepAtMs = 0;
 
 void setSirenOutput(bool enable) {
   if (sirenActive == enable) return;
@@ -72,6 +84,45 @@ void setSirenOutput(bool enable) {
   if (enable) sirenOnAtMs = millis();
   digitalWrite(SIREN_CTRL_PIN, enable ? HIGH : LOW);
   Serial.printf("SIREN_%s\n", enable ? "ON" : "OFF");
+}
+
+// Short advisory beeps run in their own task so the water reading (pulseIn)
+// never stretches them. A long siren always wins: the task stops beeping once
+// sirenActive is set, and loop() re-asserts the siren pin every pass.
+void beepTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (uint8_t i = 0; i < BEEP_COUNT && !sirenActive; ++i) {
+      digitalWrite(SIREN_CTRL_PIN, HIGH);
+      vTaskDelay(pdMS_TO_TICKS(BEEP_ON_MS));
+      if (sirenActive) break;
+      digitalWrite(SIREN_CTRL_PIN, LOW);
+      vTaskDelay(pdMS_TO_TICKS(BEEP_OFF_MS));
+    }
+  }
+}
+
+// True while debris and rain have both been heard in the last AUDIO_PAIR_WINDOW_MS.
+bool debrisAndRainHeard(unsigned long nowMs) {
+#if SIMULATE_INPUTS
+  return false;
+#else
+  if (demoMode) return true;
+  uint32_t debrisMs, rainMs;
+  audioAiLastHeard(debrisMs, rainMs);
+  return debrisMs != 0 && rainMs != 0 &&
+         nowMs - debrisMs <= AUDIO_PAIR_WINDOW_MS && nowMs - rainMs <= AUDIO_PAIR_WINDOW_MS;
+#endif
+}
+
+// ADVISORY: beep now, then at most every BEEP_REPEAT_MS, never over the long siren.
+void updateAdvisory(bool advisory, unsigned long nowMs) {
+  if (!advisory || sirenActive || beepTaskHandle == nullptr) return;
+  if (hasBeeped && nowMs - lastBeepAtMs < BEEP_REPEAT_MS) return;
+  hasBeeped = true;
+  lastBeepAtMs = nowMs;
+  Serial.println("SIREN_BEEP");
+  xTaskNotifyGive(beepTaskHandle);
 }
 
 const char* stateToString(SystemState state) {
@@ -85,6 +136,9 @@ const char* stateToString(SystemState state) {
 }
 
 const char* resetReasonName(esp_reset_reason_t reason) {
+  // 11 = reset over the native USB port (e.g. after an upload). Not named in
+  // older ESP-IDF versions, so it is matched by number.
+  if ((int)reason == 11) return "USB";
   switch (reason) {
     case ESP_RST_POWERON: return "POWERON";
     case ESP_RST_EXT: return "EXT";
@@ -127,83 +181,80 @@ void beginWatchdog() {
   }
 }
 
-float medianValidDistances(const float* values, uint8_t count, uint8_t goodCount) {
-  if (goodCount < 2) return NAN;
-  float sorted[3];
-  uint8_t n = 0;
-  for (uint8_t i = 0; i < count; ++i) {
-    if (!isnan(values[i])) sorted[n++] = values[i];
-  }
-  for (uint8_t i = 1; i < n; ++i) {
-    float value = sorted[i];
+// Median of the good pulses; NAN if too few were good or they disagree.
+float stableMedianCm(float* values, uint8_t count) {
+  if (count < MIN_GOOD_PULSES) return NAN;
+  for (uint8_t i = 1; i < count; ++i) {
+    float value = values[i];
     uint8_t j = i;
-    while (j > 0 && sorted[j - 1] > value) {
-      sorted[j] = sorted[j - 1];
+    while (j > 0 && values[j - 1] > value) {
+      values[j] = values[j - 1];
       --j;
     }
-    sorted[j] = value;
+    values[j] = value;
   }
-  return n == 3 ? sorted[1] : (sorted[0] + sorted[1]) / 2.0f;
+  if (values[count - 1] - values[0] > MAX_SPREAD_CM) return NAN;
+  return values[count / 2];
 }
 
 SensorSample readWaterAndAudio(unsigned long nowMs) {
 #if SIMULATE_INPUTS
   static uint32_t step = 0;
   float level = (step >= 4 && step <= 6) ? 0.90f : 0.30f;
-  float score = (step >= 8 && step <= 10) ? 0.90f : 0.10f;
   ++step;
-  return {true, level, nowMs, score, true};
+  return {true, level, nowMs, 0.0f, 0.0f, true};
 #else
-  float distances[3] = {NAN, NAN, NAN};
+  float distances[PULSES_PER_READING];
   uint8_t good = 0;
-  for (uint8_t i = 0; i < 3; ++i) {
-    digitalWrite(US_TRIG_PIN, LOW);
-    delayMicroseconds(4);
-    digitalWrite(US_TRIG_PIN, HIGH);
-    delayMicroseconds(20);
-    digitalWrite(US_TRIG_PIN, LOW);
+  for (uint8_t i = 0; i < PULSES_PER_READING; ++i) {
     unsigned long echoUs = pulseIn(US_ECHO_PIN, HIGH, ECHO_TIMEOUT_US);
     if (echoUs != 0) {
-      float distanceCm = (float)echoUs * 0.0347f / 2.0f;
+      float distanceCm = (float)echoUs * 0.0343f / 2.0f;
       if (distanceCm >= MIN_DISTANCE_CM && distanceCm <= MAX_DISTANCE_CM) {
-        distances[i] = distanceCm;
-        ++good;
+        distances[good++] = distanceCm;
       }
     }
-    if (i < 2) delay(PING_GAP_MS);
+    delay(PULSE_GAP_MS);
   }
 
-  float distanceCm = medianValidDistances(distances, 3, good);
+  float distanceCm = stableMedianCm(distances, good);
   float levelM = (SENSOR_HEIGHT_M * 100.0f - distanceCm) / 100.0f;
 
-  // Only a window finished since the last reading counts; otherwise audio is
-  // unavailable and the anomaly streak resets.
-  AudioResult audio = {false, NAN};
+  // Newest window, for the log only; the debris/rain decision uses
+  // audioAiLastHeard(), which sees every window.
+  SensorSample sample = {!isnan(distanceCm), levelM, nowMs, NAN, NAN, false};
   AudioAiResult ai;
   if (audioAiTakeResult(ai)) {
     lastMicPeak = ai.peak;
-    if (ai.ok) audio = {true, ai.abnormalScore};
+    lastMicRms = ai.rms;
+    if (ai.ok) {
+      sample.debrisScore = ai.debrisScore;
+      sample.rainScore = ai.rainScore;
+      sample.audioResultValid = true;
+    }
   }
-  return {!isnan(distanceCm), levelM, nowMs, audio.anomalyScore, audio.valid};
+  return sample;
 #endif
 }
 
-bool validAudioAnomaly(const SensorSample& sample) {
-  return sample.audioResultValid &&
-         isfinite(sample.audioAnomalyScore) &&
-         sample.audioAnomalyScore >= 0.0f &&
-         sample.audioAnomalyScore <= 1.0f &&
-         sample.audioAnomalyScore >= ANOMALY_SCORE_THRESHOLD;
-}
-
 void evaluateSafety(const SensorSample& sample) {
+  // Audio is checked first so the beeps still work while the water reading is missing.
+  const bool advisory = debrisAndRainHeard(sample.timestampMs);
+
   if (!sample.valid || !isfinite(sample.waterLevelM)) {
     if (badReadingStreak < FAULT_AFTER_BAD_READINGS) ++badReadingStreak;
     if (badReadingStreak >= FAULT_AFTER_BAD_READINGS && !sensorFault) {
       sensorFault = true;
       Serial.println("SENSOR_FAULT");
     }
-    if (sensorFault && !sirenActive) currentState = STATE_SENSOR_FAULT;
+    if (!sirenActive) {
+      if (sensorFault) currentState = STATE_SENSOR_FAULT;
+      else currentState = advisory ? STATE_ADVISORY : STATE_NORMAL;
+    }
+    updateAdvisory(advisory, sample.timestampMs);
+    Serial.printf("h=--- (no sensor) | AI_valid=%s | debris=%.2f | rain=%.2f | mic_peak=%ld | mic_rms=%ld | state=%s | siren=%s\n",
+                  sample.audioResultValid ? "YES" : "NO", sample.debrisScore, sample.rainScore,
+                  (long)lastMicPeak, (long)lastMicRms, stateToString(currentState), sirenActive ? "ON" : "OFF");
     return; // Hold the last valid alarm decision; invalid data never clears it.
   }
 
@@ -228,33 +279,27 @@ void evaluateSafety(const SensorSample& sample) {
     dangerStreak = 0;
   }
 
-  if (validAudioAnomaly(sample)) {
-    if (audioAnomalyStreak < CONFIRM_AUDIO_WINDOWS) ++audioAnomalyStreak;
-  } else {
-    audioAnomalyStreak = 0;
-  }
-
   const bool waterCritical = sample.waterLevelM >= DANGER_WATER_LEVEL_M;
   const bool rapidRise = dangerStreak >= CONFIRM_RISE_SAMPLES;
-  const bool audioConfirmed = audioAnomalyStreak >= CONFIRM_AUDIO_WINDOWS;
 
-  // Water is evaluated first and is an immediate override, independent of AI.
-  if (waterCritical || rapidRise || audioConfirmed) {
+  // Only the water level turns on the long siren; audio never does.
+  if (waterCritical || rapidRise) {
     setSirenOutput(true);
     currentState = STATE_WARNING;
   } else {
     const bool waterClear = sample.waterLevelM < CLEAR_WATER_LEVEL_M;
     const bool minimumOnTimeElapsed = millis() - sirenOnAtMs >= SIREN_MIN_ON_MS;
-    if (sirenActive && waterClear && audioAnomalyStreak == 0 && minimumOnTimeElapsed) {
+    if (sirenActive && waterClear && minimumOnTimeElapsed) {
       setSirenOutput(false);
     }
     if (sirenActive) currentState = STATE_WARNING;
-    else currentState = validAudioAnomaly(sample) ? STATE_ADVISORY : STATE_NORMAL;
+    else currentState = advisory ? STATE_ADVISORY : STATE_NORMAL;
   }
+  updateAdvisory(advisory, sample.timestampMs);
 
-  Serial.printf("h=%.2fm | rise=%.3fm/s | AI_valid=%s | AI_score=%.3f | AI_streak=%u | mic_peak=%ld | state=%s | siren=%s\n",
-                sample.waterLevelM, riseRateMps, sample.audioResultValid ? "YES" : "NO",
-                sample.audioAnomalyScore, audioAnomalyStreak, (long)lastMicPeak,
+  Serial.printf("dist=%.1fcm | h=%.2fm | rise=%.3fm/s | AI_valid=%s | debris=%.2f | rain=%.2f | mic_peak=%ld | mic_rms=%ld | state=%s | siren=%s\n",
+                (SENSOR_HEIGHT_M - sample.waterLevelM) * 100.0f, sample.waterLevelM, riseRateMps, sample.audioResultValid ? "YES" : "NO",
+                sample.debrisScore, sample.rainScore, (long)lastMicPeak, (long)lastMicRms,
                 stateToString(currentState), sirenActive ? "ON" : "OFF");
 }
 
@@ -265,14 +310,17 @@ void setup() {
 
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, LOW);
-  pinMode(US_TRIG_PIN, OUTPUT);
-  digitalWrite(US_TRIG_PIN, LOW);
-  pinMode(US_ECHO_PIN, INPUT);
+  pinMode(US_ECHO_PIN, INPUT_PULLDOWN);  // a loose ECHO wire reads LOW, not random noise
 
   Serial.begin(115200);
   Serial.printf("RESET_REASON=%s (%d)\n", resetReasonName(esp_reset_reason()),
                 (int)esp_reset_reason());
   beginWatchdog();
+  // Core 0, above the audio task, so beep timing stays steady.
+  if (xTaskCreatePinnedToCore(beepTask, "beep", 2048, nullptr, 3, &beepTaskHandle, 0) != pdPASS) {
+    beepTaskHandle = nullptr;
+    Serial.println("BEEP_TASK_FAILED; advisory beeps disabled");
+  }
 #if !SIMULATE_INPUTS
   if (!audioAiBegin()) {
     Serial.println("AUDIO_AI_INIT_FAILED; running on water level only");
@@ -280,20 +328,44 @@ void setup() {
 #endif
 }
 
+// DEMO ONLY: typing d in the Serial Monitor turns demo mode on, which acts as if
+// the AI hears debris and rain (ADVISORY, beeps every BEEP_REPEAT_MS); d again
+// turns it off and ADVISORY ends at the next reading. Say it is simulated.
+void checkDemoKey() {
+  while (Serial.available()) {
+    int c = Serial.read();
+    if (c != 'd' && c != 'D') continue;
+#if !SIMULATE_INPUTS
+    demoMode = !demoMode;
+    if (demoMode) {
+      hasBeeped = false;  // beep straight away, even if it beeped recently
+      Serial.println("DEMO_ON: simulated debris + rain (not the AI); type d to stop");
+    } else {
+      audioAiClearHeard();  // also drop anything heard during the demo
+      Serial.println("DEMO_OFF");
+    }
+#endif
+  }
+}
+
 void loop() {
   esp_task_wdt_reset();
+  checkDemoKey();
 
   unsigned long nowMs = millis();
   if (nowMs - lastReadMs >= READ_INTERVAL_MS) {
     lastReadMs = nowMs;
     evaluateSafety(readWaterAndAudio(nowMs));
   }
+  if (sirenActive) digitalWrite(SIREN_CTRL_PIN, HIGH);  // a beep ending can never silence the long siren
 
-  if (sensorFault && nowMs - lastLedToggleMs >= 250) {
+  // Status LED: fast blink = SENSOR_FAULT, slow blink = ADVISORY, off otherwise.
+  uint32_t blinkMs = sensorFault ? 250 : (currentState == STATE_ADVISORY ? 600 : 0);
+  if (blinkMs && nowMs - lastLedToggleMs >= blinkMs) {
     lastLedToggleMs = nowMs;
     ledOn = !ledOn;
     digitalWrite(STATUS_LED_PIN, ledOn ? HIGH : LOW);
-  } else if (!sensorFault && ledOn) {
+  } else if (!blinkMs && ledOn) {
     ledOn = false;
     digitalWrite(STATUS_LED_PIN, LOW);
   }

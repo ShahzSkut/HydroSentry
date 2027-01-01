@@ -12,6 +12,10 @@ venv/
 # Audio datasets
 ai-model/dataset/**/*.wav
 
+# Serial Monitor logs pasted during bench tests
+/reading.txt
+/error here.txt
+
 # Local environment and secrets
 .env
 .env.*

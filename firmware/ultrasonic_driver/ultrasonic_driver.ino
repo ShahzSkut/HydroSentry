@@ -91,6 +91,16 @@ static void takeReading(uint32_t nowMs) {
   tooCloseAlert = consecutiveTooCloseReadings >= TOO_CLOSE_READINGS_TO_ALERT;
 
   float median = medianOfValid(pings, PINGS_PER_READING, MIN_GOOD_PINGS);
+  float lowest = NAN, highest = NAN;
+  for (uint8_t i = 0; i < PINGS_PER_READING; i++) {
+    if (isnan(pings[i])) continue;
+    if (isnan(lowest) || pings[i] < lowest) lowest = pings[i];
+    if (isnan(highest) || pings[i] > highest) highest = pings[i];
+  }
+  if (!isnan(median) && highest - lowest > MAX_SPREAD_CM) {
+    Serial.printf("# unstable: good pings spread %.1f cm (max %.0f)\n", highest - lowest, MAX_SPREAD_CM);
+    median = NAN;
+  }
   float averaged;
   if (isnan(median)) {
     if (consecutiveBadReadings < FAULT_AFTER_BAD_READINGS) ++consecutiveBadReadings;
@@ -144,15 +154,18 @@ void setup() {
 
   Serial.println();
   Serial.println("# HydroSentry ultrasonic driver (JSN-SR04T)");
-  Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (through a divider/level shifter if ECHO is 5 V)\n",
-                PIN_US_TRIG, PIN_US_ECHO);
-  Serial.printf("# %u pings per reading, min gap %lu ms, echo timeout %lu us\n",
-                (unsigned)PINGS_PER_READING, (unsigned long)PING_GAP_MS,
-                (unsigned long)ECHO_TIMEOUT_US);
+  if (PIN_US_TRIG < 0) {
+    Serial.printf("# auto mode (no TRIG), ECHO GPIO%d (through a divider if the sensor outputs 5 V)\n",
+                  PIN_US_ECHO);
+  } else {
+    Serial.printf("# TRIG GPIO%d, ECHO GPIO%d (ECHO through a divider if the sensor outputs 5 V)\n",
+                  PIN_US_TRIG, PIN_US_ECHO);
+  }
+  Serial.printf("# %u pings per reading, median needs %u good within %.0f cm, moving average over %u readings\n",
+                (unsigned)PINGS_PER_READING, (unsigned)MIN_GOOD_PINGS, MAX_SPREAD_CM,
+                (unsigned)MOVING_AVERAGE_READINGS);
   Serial.printf("# active buzzer signal GPIO%d; beep on repeated TOO_CLOSE only, every %lu ms\n",
                 PIN_BUZZER, (unsigned long)BUZZER_REPEAT_MS);
-  Serial.printf("# %u pings per reading, median needs %u good, moving average over %u readings\n",
-                (unsigned)PINGS_PER_READING, (unsigned)MIN_GOOD_PINGS, (unsigned)MOVING_AVERAGE_READINGS);
   Serial.printf("# valid range %.0f-%.0f cm, sensor height %.0f cm\n", MIN_VALID_DISTANCE_CM,
                 MAX_VALID_DISTANCE_CM, SENSOR_HEIGHT_CM);
   Serial.println("# type air temperature in C + Enter to update sound-speed correction");

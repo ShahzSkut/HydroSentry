@@ -5,16 +5,16 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-// Same INMP441 wiring as firmware/i2s_audio_capture.
+// INMP441 bench wiring: SD 4, L/R 5 (held LOW), WS 6, SCK 7.
 #define I2S_PORT        I2S_NUM_0
-#define I2S_SD_PIN      1
-#define I2S_LR_PIN      4
-#define I2S_WS_PIN      5
-#define I2S_SCK_PIN     6
+#define I2S_SCK_PIN     7    // BCLK
+#define I2S_WS_PIN      6    // LRCLK / WS
+#define I2S_SD_PIN      4    // SD (Data out from INMP441)
+#define I2S_LR_PIN      5    // L/R, driven LOW = left channel
 
 // INMP441 sends 24-bit audio left-aligned in a 32-bit slot. A shift of 16 keeps
-// the top 16 bits; 14 adds 4x gain. Lower it if the mic sounds too quiet.
-constexpr int AUDIO_SHIFT = 14;
+// the top 16 bits; 15 adds 2x gain (14 clipped on the bench). Lower it if the mic sounds too quiet.
+constexpr int AUDIO_SHIFT = 15;
 constexpr size_t I2S_CHUNK_SAMPLES = 256;
 constexpr uint32_t AUDIO_TASK_STACK = 24 * 1024;
 
@@ -27,14 +27,14 @@ static AudioAiResult latest = {};
 static bool hasNew = false;
 
 static bool initI2SMic() {
-  digitalWrite(I2S_LR_PIN, LOW);
   pinMode(I2S_LR_PIN, OUTPUT);
+  digitalWrite(I2S_LR_PIN, LOW);
 
   i2s_config_t i2s_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = EI_CLASSIFIER_FREQUENCY,
     .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
-    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT, // L/R held LOW
     .communication_format = I2S_COMM_FORMAT_STAND_I2S,
     .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
     .dma_buf_count = 8,
