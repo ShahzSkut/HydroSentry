@@ -23,8 +23,8 @@
 // ---------------------------------------------------------------------------
 constexpr uint32_t READ_INTERVAL_MS  = 2000;  // one water-level reading every 2 s
 constexpr uint8_t  PINGS_PER_READING = 5;     // median of 5 pings rejects splashes
-constexpr uint32_t PING_GAP_MS       = 60;    // JSN-SR04T needs ~50 ms between pings
-constexpr uint32_t ECHO_TIMEOUT_US   = 30000; // ~5 m round trip; no echo = bad ping
+constexpr uint32_t PING_GAP_MS       = 20;    // auto mode: the sensor sets its own ping rate
+constexpr uint32_t ECHO_TIMEOUT_US   = 200000;// auto mode: wait up to 200 ms for the next pulse
 constexpr uint32_t RATE_WINDOW_MS    = 120000;// rise rate fitted over the last 2 min
 
 // ---------------------------------------------------------------------------
@@ -36,11 +36,13 @@ constexpr float SENSOR_HEIGHT_CM = 300.0f;
 // Air temperature at the sensor sets the speed of sound (~0.18% per degree,
 // so a 10 C error is ~5 cm at 3 m). Typical Malaysian riverside air ~27 C.
 constexpr float AIR_TEMP_C = 27.0f;
-// JSN-SR04T blind zone and practical maximum range.
-constexpr float MIN_VALID_DISTANCE_CM = 25.0f;
-constexpr float MAX_VALID_DISTANCE_CM = 400.0f;
+// JSN-SR04T blind zone and the range that read reliably on the bench.
+constexpr float MIN_VALID_DISTANCE_CM = 22.0f;
+constexpr float MAX_VALID_DISTANCE_CM = 185.0f;
 // A reading needs at least this many good pings out of PINGS_PER_READING.
 constexpr uint8_t MIN_GOOD_PINGS = 3;
+// Good pings further apart than this = unstable reading, thrown away.
+constexpr float MAX_SPREAD_CM = 10.0f;
 // Moving average over this many readings, after the median. Smooths ripples
 // but adds lag: 3 readings x 2 s = the level trails a real rise by ~2 s.
 // Keep it small - a Warning must not be delayed. 1 = no smoothing.

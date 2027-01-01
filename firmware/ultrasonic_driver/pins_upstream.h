@@ -5,8 +5,10 @@
 // Upstream sensing node - extra pins. See pins_shared.h for LoRa and battery.
 
 // JSN-SR04T ultrasonic water-level sensor
-constexpr int PIN_US_TRIG = 1;   // output to sensor TRIG
-constexpr int PIN_US_ECHO = 2;   // input from sensor ECHO - through a voltage divider
+// Auto mode: the sensor pings by itself, so there is no TRIG wire (-1).
+// GPIO9 now drives the siren MOSFET on the bench board.
+constexpr int PIN_US_TRIG = -1;
+constexpr int PIN_US_ECHO = 10;  // input from sensor TX/ECHO - through a voltage divider
                                  // or level shifter if ECHO is 5 V. ESP32-S3 pins are
                                  // NOT 5 V tolerant.
 

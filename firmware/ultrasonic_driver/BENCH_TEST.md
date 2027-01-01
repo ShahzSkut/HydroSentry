@@ -19,15 +19,15 @@ sensor on the ESP32-S3: no mic, no AI, no radio, no siren.
 |---|---|---|
 | VCC | 5Vin | most JSN-SR04T boards need 5 V |
 | GND | GND | |
-| TRIG | GPIO1 | |
-| ECHO | GPIO2 | **through the divider below** |
+| TX / ECHO | GPIO10 | **through the divider below** |
+| TRIG / RX | not connected | sensor is in auto mode: it pings by itself |
 | (status LED) | GPIO16 | optional, with a series resistor to GND |
 
 The ECHO pin outputs 5 V when the sensor runs on 5 V. ESP32-S3 pins only take
 3.3 V, so a direct wire can damage the board. Use a divider:
 
 ```
-ECHO ──[1 kOhm]──┬── GPIO2
+ECHO ──[1 kOhm]──┬── GPIO10
                  │
               [2 kOhm]
                  │
@@ -35,6 +35,7 @@ ECHO ──[1 kOhm]──┬── GPIO2
 ```
 
 The mic can stay connected; this sketch does not use pins 4, 5, 6 or 7.
+GPIO9 is the siren on the bench board; this sketch leaves it alone.
 
 ## Arduino IDE settings
 
@@ -57,9 +58,9 @@ At start-up:
 
 ```
 # HydroSentry ultrasonic driver (JSN-SR04T)
-# TRIG GPIO1, ECHO GPIO2 (ECHO through a divider if the sensor outputs 5 V)
-# 5 pings per reading, median needs 3 good, moving average over 3 readings
-# valid range 25-400 cm, sensor height 300 cm
+# auto mode (no TRIG), ECHO GPIO10 (through a divider if the sensor outputs 5 V)
+# 5 pings per reading, median needs 3 good within 10 cm, moving average over 3 readings
+# valid range 22-185 cm, sensor height 300 cm
 t_ms,good_pings,median_cm,average_cm,level_cm,air_temp_c
 ```
 
@@ -80,18 +81,19 @@ Then every 2 seconds, 5 ping lines and one result line:
 | `air_temp_c` | temperature used for the speed of sound |
 
 Ping status words: `ok`, `no_echo` (nothing came back), `too_close` (under
-25 cm), `too_far` (over 400 cm).
+22 cm), `too_far` (over 185 cm). If the good pings are more than 10 cm apart
+you see `# unstable` and that reading counts as bad.
 
 ## Tests
 
 | # | Test | What to do | Pass if | Result |
 |---|---|---|---|---|
 | 1 | Starts | upload, open Serial Monitor | header prints, readings every 2 s, no reboot | |
-| 2 | Accuracy | point at a wall at 50, 100 and 200 cm (tape measure) | `median_cm` within about 2 cm each time | |
+| 2 | Accuracy | point at a wall at 50, 100 and 150 cm (tape measure) | `median_cm` within about 2 cm each time | |
 | 3 | Steady | leave it pointing at the wall for 1 minute | `median_cm` changes by less than 1 cm | |
 | 4 | Water | hold it 50-100 cm above a bucket of water | `good_pings` 4-5, distance matches the tape | |
 | 5 | Moving | slowly move a board closer | distance drops smoothly, `average_cm` lags a few seconds | |
-| 6 | Blind zone | put the board under 25 cm away | pings show `too_close` | |
+| 6 | Blind zone | put the board under 22 cm away | pings show `too_close` | |
 | 7 | Fault | unplug the ECHO wire | `no_echo`, then `SENSOR_FAULT` after about 10 s, LED blinks | |
 | 8 | Recovery | plug ECHO back in | `SENSOR_RECOVERED`, LED stops | |
 | 9 | Temperature | type `35` + Enter, then `27` + Enter | `# air temperature ...` line; distance shifts slightly | |
@@ -103,7 +105,7 @@ lines starting with a number into a `.csv` file and open it in Excel.
 
 | What you see | Likely cause |
 |---|---|
-| every ping `no_echo` | ECHO/TRIG swapped or loose, sensor not on 5 V, divider wired wrong |
+| every ping `no_echo` | ECHO wire loose or on the wrong pin, sensor not on 5 V, divider wired wrong, sensor not in auto mode |
 | distances jump around | target too small or angled; probe cable loose at the control board |
 | always about 20-25 cm or `too_close` | probe facing something very close, or water on the probe face |
 | nothing printed | USB CDC On Boot not Enabled, or wrong COM port |

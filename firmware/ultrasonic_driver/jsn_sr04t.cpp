@@ -19,9 +19,11 @@ JsnSr04t::JsnSr04t(int trigPin, int echoPin, const JsnSr04tConfig& config)
 }
 
 void JsnSr04t::begin() {
-  pinMode(trigPin_, OUTPUT);
-  digitalWrite(trigPin_, LOW);
-  pinMode(echoPin_, INPUT);
+  if (trigPin_ >= 0) {
+    pinMode(trigPin_, OUTPUT);
+    digitalWrite(trigPin_, LOW);
+  }
+  pinMode(echoPin_, INPUT_PULLDOWN);  // a loose ECHO wire reads LOW, not random noise
 }
 
 void JsnSr04t::setAirTemperature(float airTempC) {
@@ -35,11 +37,13 @@ PingResult JsnSr04t::ping() {
     if (since < config_.minPingGapMs) delay(config_.minPingGapMs - since);
   }
 
-  digitalWrite(trigPin_, LOW);
-  delayMicroseconds(4);
-  digitalWrite(trigPin_, HIGH);
-  delayMicroseconds(20);  // JSN-SR04T wants >= 10 us; some versions need ~20 us
-  digitalWrite(trigPin_, LOW);
+  if (trigPin_ >= 0) {
+    digitalWrite(trigPin_, LOW);
+    delayMicroseconds(4);
+    digitalWrite(trigPin_, HIGH);
+    delayMicroseconds(20);  // JSN-SR04T wants >= 10 us; some versions need ~20 us
+    digitalWrite(trigPin_, LOW);
+  }
 
   PingResult r;
   r.echoUs = pulseIn(echoPin_, HIGH, config_.echoTimeoutUs);

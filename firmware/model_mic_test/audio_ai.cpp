@@ -13,8 +13,8 @@
 #define I2S_LR_PIN      5    // L/R, driven LOW = left channel
 
 // INMP441 sends 24-bit audio left-aligned in a 32-bit slot. A shift of 16 keeps
-// the top 16 bits; 14 adds 4x gain. Lower it if the mic sounds too quiet.
-constexpr int AUDIO_SHIFT = 14;
+// the top 16 bits; 15 adds 2x gain (14 clipped on the bench). Lower it if the mic sounds too quiet.
+constexpr int AUDIO_SHIFT = 15;
 constexpr size_t I2S_CHUNK_SAMPLES = 256;
 constexpr uint32_t AUDIO_TASK_STACK = 24 * 1024;
 

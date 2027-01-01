@@ -9,8 +9,8 @@
 // Standalone bench pinout; GPIO14 conflicts with LoRa reset in pins_shared.h.
 #define SIREN_CTRL_PIN 14
 #define STATUS_LED_PIN 16
-#define US_TRIG_PIN 1
-#define US_ECHO_PIN 2
+#define US_TRIG_PIN 9
+#define US_ECHO_PIN 10
 
 constexpr float SENSOR_HEIGHT_M = 3.00f;
 constexpr float DANGER_WATER_LEVEL_M = 0.80f;
@@ -256,7 +256,7 @@ void setup() {
   digitalWrite(STATUS_LED_PIN, LOW);
   pinMode(US_TRIG_PIN, OUTPUT);
   digitalWrite(US_TRIG_PIN, LOW);
-  pinMode(US_ECHO_PIN, INPUT);
+  pinMode(US_ECHO_PIN, INPUT_PULLDOWN);  // a loose ECHO wire reads LOW, not random noise
 
   Serial.begin(115200);
   Serial.printf("RESET_REASON=%s (%d)\n", resetReasonName(esp_reset_reason()),
